@@ -16,7 +16,7 @@ export interface LoadVideoOptions extends HTMLMediaElement {
 // 加载视频贴图
 const loadVideoTexture = (
   src: string,
-  options: Partial<LoadVideoOptions> = {}
+  options: Partial<LoadVideoOptions> = {},
 ): Promise<THREE.VideoTexture> => {
   const {
     unsuspend = "loadedmetadata",
@@ -54,7 +54,7 @@ let dracoLoader: DRACOLoader | null = null;
 // 加载GLTF模型
 const loadGLTF = (
   path: string,
-  config: Partial<LoadGLTFConfig> = {}
+  config: Partial<LoadGLTFConfig> = {},
 ): Promise<GLTF | null> => {
   const { useDraco = true } = config;
 
@@ -64,7 +64,7 @@ const loadGLTF = (
     if (useDraco) {
       dracoLoader = new DRACOLoader();
       dracoLoader.setDecoderPath(
-        typeof useDraco === "string" ? useDraco : DEFAULT_DRACO_DECODER_PATH
+        typeof useDraco === "string" ? useDraco : DEFAULT_DRACO_DECODER_PATH,
       );
       loader.setDRACOLoader(dracoLoader);
     }
@@ -77,7 +77,7 @@ const loadGLTF = (
       () => {},
       () => {
         resolve(null);
-      }
+      },
     );
   });
 };
@@ -95,7 +95,7 @@ const loadFBX = (path: string): Promise<THREE.Group | null> => {
       () => {},
       () => {
         resolve(null);
-      }
+      },
     );
   });
 };
@@ -113,9 +113,71 @@ const loadHDR = (path: string): Promise<THREE.DataTexture | null> => {
       () => {},
       () => {
         resolve(null);
-      }
+      },
     );
   });
 };
 
-export { loadVideoTexture, loadGLTF, loadFBX, loadHDR };
+export interface LoadTextureOptions {
+  onProgress?: (progress: number) => void;
+}
+
+const loadTextureWithProgress = (
+  url: string,
+  options: LoadTextureOptions = {},
+): Promise<THREE.Texture> => {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("GET", url);
+    xhr.responseType = "blob";
+
+    xhr.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        options.onProgress?.(event.loaded / event.total);
+      }
+    };
+
+    xhr.onload = async () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(`Failed to load texture: ${url}`));
+        return;
+      }
+
+      const image = new Image();
+      const objectUrl = URL.createObjectURL(xhr.response);
+
+      try {
+        image.src = objectUrl;
+        await image.decode();
+
+        const texture = new THREE.Texture(image);
+        texture.needsUpdate = true;
+
+        resolve(texture);
+      } catch (error) {
+        reject(error);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error(`Network error while loading texture: ${url}`));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error(`Texture loading aborted: ${url}`));
+    };
+
+    xhr.send();
+  });
+};
+
+export {
+  loadVideoTexture,
+  loadGLTF,
+  loadFBX,
+  loadHDR,
+  loadTextureWithProgress,
+};

@@ -7,6 +7,7 @@ import { AssetManager, ResoureType } from "../components/assetManager";
 import { Viewer } from "./viewer";
 import { ImagePanorama } from "./imagePanorama";
 import { Html } from "../web/html";
+import { loadTextureWithProgress } from "../utils/load";
 
 export interface Vector3 {
   x: number;
@@ -33,6 +34,10 @@ export interface InfospotConfig {
   [key: string]: any;
 }
 
+export interface PanoramaGeneratorOptions {
+  useProgressiveLoading?: boolean;
+}
+
 /**
  * Generate panoramas from config.
  */
@@ -42,7 +47,14 @@ class PanoramaGenerator extends Component {
   viewer: Viewer | null;
   panoramas: ImagePanorama[];
   isSceneJumpEnabled: boolean;
-  constructor(base: Base, config: PanoramaConfig | null = null) {
+  useProgressiveLoading: boolean;
+  loadProgress: number;
+  private loadedTextures: Record<string, THREE.Texture>;
+  constructor(
+    base: Base,
+    config: PanoramaConfig | null = null,
+    options: PanoramaGeneratorOptions = {},
+  ) {
     super(base);
 
     this.config = null;
@@ -50,6 +62,10 @@ class PanoramaGenerator extends Component {
     this.viewer = null;
     this.panoramas = [];
     this.isSceneJumpEnabled = true;
+
+    this.useProgressiveLoading = options.useProgressiveLoading ?? false;
+    this.loadProgress = 0;
+    this.loadedTextures = {};
 
     if (config) {
       this.setConfig(config);
@@ -68,9 +84,63 @@ class PanoramaGenerator extends Component {
   // 加载素材并生成全景图
   generate() {
     const { config } = this;
-    if (!config) {
+    if (!config?.length) {
       return;
     }
+
+    if (this.useProgressiveLoading) {
+      this.generateWithProgressiveLoading();
+    } else {
+      this.generateWithAssetManager();
+    }
+  }
+  async generateWithProgressiveLoading() {
+    const { config } = this;
+    if (!config?.length) {
+      return;
+    }
+
+    this.assetManager = null;
+    this.loadProgress = 0;
+    this.loadedTextures = {};
+
+    const progressList = config.map(() => 0);
+
+    const updateProgress = () => {
+      this.loadProgress =
+        progressList.reduce((sum, progress) => sum + progress, 0) /
+        progressList.length;
+    };
+
+    try {
+      await Promise.all(
+        config.map(async (item, index) => {
+          const texture = await loadTextureWithProgress(item.url, {
+            onProgress: (progress) => {
+              progressList[index] = progress;
+              updateProgress();
+            },
+          });
+
+          this.loadedTextures[item.name] = texture;
+          progressList[index] = 1;
+          updateProgress();
+        }),
+      );
+
+      this.loadProgress = 1;
+      this.createViewerAndPanoramas();
+    } catch (error) {
+      this.emit("error", error);
+    }
+  }
+  generateWithAssetManager() {
+    const { config } = this;
+    if (!config?.length) {
+      return;
+    }
+
+    this.loadedTextures = {};
 
     const resourceList = config.map((item) => ({
       name: item.name,
@@ -82,16 +152,18 @@ class PanoramaGenerator extends Component {
     this.assetManager = assetManager;
 
     this.assetManager.on("ready", () => {
-      const viewer = new Viewer(this.base);
-      this.viewer = viewer;
-
-      // 全景图
-      this.generatePanoramas();
-      // 默认显示第一个全景图
-      viewer.setPanorama(this.panoramas[0], 0);
-
-      this.emit("generate", this);
+      this.loadProgress = 1;
+      this.createViewerAndPanoramas();
     });
+  }
+  private createViewerAndPanoramas() {
+    const viewer = new Viewer(this.base);
+    this.viewer = viewer;
+
+    this.generatePanoramas();
+    viewer.setPanorama(this.panoramas[0], 0);
+
+    this.emit("generate", this);
   }
   // 根据配置生成所有全景图
   generateByConfig(config: PanoramaConfig) {
@@ -107,7 +179,9 @@ class PanoramaGenerator extends Component {
 
     const panoramas = config.map((item) => {
       // 全景图本体
-      const image = this.assetManager?.items[item.name];
+      const image = this.useProgressiveLoading
+        ? this.loadedTextures[item.name]
+        : this.assetManager?.items[item.name];
       const panorama = new ImagePanorama(this.base, image);
       panorama.id = item.id;
       const { viewer } = this;
@@ -135,8 +209,8 @@ class PanoramaGenerator extends Component {
             new THREE.Vector3(
               infospot.point.x,
               infospot.point.y,
-              infospot.point.z
-            )
+              infospot.point.z,
+            ),
           );
           html.addExisting();
           return html;
@@ -163,7 +237,7 @@ class PanoramaGenerator extends Component {
           if (infospot.jump) {
             const { panoramas, viewer } = this;
             const targetPanorama = panoramas.find(
-              (pa) => pa.id === infospot.jump
+              (pa) => pa.id === infospot.jump,
             );
             if (targetPanorama) {
               const el = this.getInfospotElByConfig(infospot);
