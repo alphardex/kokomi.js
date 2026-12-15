@@ -11,4 +11,8 @@ export interface LoadGLTFConfig {
 declare const loadGLTF: (path: string, config?: Partial<LoadGLTFConfig>) => Promise<GLTF | null>;
 declare const loadFBX: (path: string) => Promise<THREE.Group | null>;
 declare const loadHDR: (path: string) => Promise<THREE.DataTexture | null>;
-export { loadVideoTexture, loadGLTF, loadFBX, loadHDR };
+export interface LoadTextureOptions {
+    onProgress?: (progress: number) => void;
+}
+declare const loadTextureWithProgress: (url: string, options?: LoadTextureOptions) => Promise<THREE.Texture>;
+export { loadVideoTexture, loadGLTF, loadFBX, loadHDR, loadTextureWithProgress, };

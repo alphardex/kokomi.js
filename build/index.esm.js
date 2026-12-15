@@ -31969,6 +31969,46 @@ const loadHDR = (path) => {
         });
     });
 };
+const loadTextureWithProgress = (url, options = {}) => {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url);
+        xhr.responseType = "blob";
+        xhr.onprogress = (event) => {
+            if (event.lengthComputable && event.total > 0) {
+                options.onProgress?.(event.loaded / event.total);
+            }
+        };
+        xhr.onload = async () => {
+            if (xhr.status < 200 || xhr.status >= 300) {
+                reject(new Error(`Failed to load texture: ${url}`));
+                return;
+            }
+            const image = new Image();
+            const objectUrl = URL.createObjectURL(xhr.response);
+            try {
+                image.src = objectUrl;
+                await image.decode();
+                const texture = new THREE$1.Texture(image);
+                texture.needsUpdate = true;
+                resolve(texture);
+            }
+            catch (error) {
+                reject(error);
+            }
+            finally {
+                URL.revokeObjectURL(objectUrl);
+            }
+        };
+        xhr.onerror = () => {
+            reject(new Error(`Network error while loading texture: ${url}`));
+        };
+        xhr.onabort = () => {
+            reject(new Error(`Texture loading aborted: ${url}`));
+        };
+        xhr.send();
+    });
+};
 
 const saturate = (value) => THREE$1.MathUtils.clamp(value, 0, 1);
 // https://stackoverflow.com/a/59293807
@@ -46389,13 +46429,19 @@ class PanoramaGenerator extends Component {
     viewer;
     panoramas;
     isSceneJumpEnabled;
-    constructor(base, config = null) {
+    useProgressiveLoading;
+    loadProgress;
+    loadedTextures;
+    constructor(base, config = null, options = {}) {
         super(base);
         this.config = null;
         this.assetManager = null;
         this.viewer = null;
         this.panoramas = [];
         this.isSceneJumpEnabled = true;
+        this.useProgressiveLoading = options.useProgressiveLoading ?? false;
+        this.loadProgress = 0;
+        this.loadedTextures = {};
         if (config) {
             this.setConfig(config);
         }
@@ -46413,9 +46459,55 @@ class PanoramaGenerator extends Component {
     // 加载素材并生成全景图
     generate() {
         const { config } = this;
-        if (!config) {
+        if (!config?.length) {
             return;
         }
+        if (this.useProgressiveLoading) {
+            this.generateWithProgressiveLoading();
+        }
+        else {
+            this.generateWithAssetManager();
+        }
+    }
+    async generateWithProgressiveLoading() {
+        const { config } = this;
+        if (!config?.length) {
+            return;
+        }
+        this.assetManager = null;
+        this.loadProgress = 0;
+        this.loadedTextures = {};
+        const progressList = config.map(() => 0);
+        const updateProgress = () => {
+            this.loadProgress =
+                progressList.reduce((sum, progress) => sum + progress, 0) /
+                    progressList.length;
+        };
+        try {
+            await Promise.all(config.map(async (item, index) => {
+                const texture = await loadTextureWithProgress(item.url, {
+                    onProgress: (progress) => {
+                        progressList[index] = progress;
+                        updateProgress();
+                    },
+                });
+                this.loadedTextures[item.name] = texture;
+                progressList[index] = 1;
+                updateProgress();
+            }));
+            this.loadProgress = 1;
+            this.createViewerAndPanoramas();
+        }
+        catch (error) {
+            this.emit("error", error);
+        }
+    }
+    generateWithAssetManager() {
+        const { config } = this;
+        if (!config?.length) {
+            return;
+        }
+        this.loadedTextures = {};
         const resourceList = config.map((item) => ({
             name: item.name,
             type: "texture",
@@ -46424,14 +46516,16 @@ class PanoramaGenerator extends Component {
         const assetManager = new AssetManager(this.base, resourceList);
         this.assetManager = assetManager;
         this.assetManager.on("ready", () => {
-            const viewer = new Viewer(this.base);
-            this.viewer = viewer;
-            // 全景图
-            this.generatePanoramas();
-            // 默认显示第一个全景图
-            viewer.setPanorama(this.panoramas[0], 0);
-            this.emit("generate", this);
+            this.loadProgress = 1;
+            this.createViewerAndPanoramas();
         });
+    }
+    createViewerAndPanoramas() {
+        const viewer = new Viewer(this.base);
+        this.viewer = viewer;
+        this.generatePanoramas();
+        viewer.setPanorama(this.panoramas[0], 0);
+        this.emit("generate", this);
     }
     // 根据配置生成所有全景图
     generateByConfig(config) {
@@ -46446,7 +46540,9 @@ class PanoramaGenerator extends Component {
         }
         const panoramas = config.map((item) => {
             // 全景图本体
-            const image = this.assetManager?.items[item.name];
+            const image = this.useProgressiveLoading
+                ? this.loadedTextures[item.name]
+                : this.assetManager?.items[item.name];
             const panorama = new ImagePanorama(this.base, image);
             panorama.id = item.id;
             const { viewer } = this;
@@ -53947,4 +54043,4 @@ class ShaderToyElement extends HTMLElement {
     }
 }
 
-export { AnimationManager, Animator, AssetManager, Base, BaseWebGPU, BasicPanorama, Bender, Box, CameraControls, Caustics, Center, Clock, Component, ContactShadows, CubemapQuad, CustomEffect, CustomMaterial, CustomMesh, CustomPoints, CustomShaderMaterial, DEFAULT_DRACO_DECODER_PATH, DecalGeometry, DoubleFBO, DragDetecter, Environment, FBO, FBXLoader, FirstPersonCamera, Float, FullScreenQuad, GPUComputer, Gallery, GlassMaterial, Html, HyperbolicHelicoidGeometry, IMouse, ImagePanorama, InfiniteGallery, Joystick, Keyboard, LightFormer, MeshPhysicsObject, MeshReflectorMaterial, MeshReflectorMaterialImpl, MeshTransmissionMaterial, Moji, MojiGroup, NormalScroller, OrbitControls, OrthographicCamera, PackedMipMapGenerator, PanoramaGenerator, PersistenceEffect, Physics, RayMarchingQuad, RaycastSelector, RectAreaLightHelper, Reflector, RenderQuad, RenderTexture, Resizer, RoomEnvironment, SVGLoader, ScreenCamera, ScreenQuad, ShaderToyElement, Sparkles, SphubeGeometry, Stage, Stats, Text3D, TextMesh, ThinFilmFresnelMap, ThirdPersonCamera, TrailTexture, TrailTextureImpl, UniformInjector, Viewer, Voxelizer, WheelScroller, adaptMobileDOM, applyViewScissor, beautifyRender, calcObjectPosition, calcPerspectiveScreenSize, calcTransformFov, cloneUniform, cloneUniforms, computeCurl, computeViewWindowScale, convertBufferAttributeToVector, convertGeometryToShape, createPolygonShape, detectDeviceType, downloadBlob, enableRealisticRender, enableSRGBColorSpace, enableShadow, epsilon, expandColor, exportGLTF, extendMaterial, fixShapeGeometryUV, flatModel, getBaryCoord, getBound, getBoundsVertices, getCSSMatrix, getCameraCSSMatrix, getEnvmapFromHDRTexture, getEnvmapFromScene, getImageData2DArrayFromCanvas, getObjectCSSMatrix, getPointsInPath, getPositionCentroids, getUniformFromAsset, getViewport, hyperbolicHelicoidFunction, isFloat32Array, isObjectBehindCamera, isObjectVisible, isVector, iterateBuffer, loadCubemapFromImgs, loadFBX, loadFont, loadGLTF, loadHDR, loadTextureFromImg, loadVideoTexture, makeBuffer, mapShader, normalizeVector, objectScale, objectZIndex, optimizeModelRender, patchShader, polySort, preloadImages, preloadSDFFont, preventDefaultAndStopBubble, printModel, range, roundedRect, sample, sampleParticlesPositionFromMesh, sampleSize, saturate, saveArrayBuffer, saveString, shuffle$1 as shuffle, sleep, smoothNormal, sphubeFunction, usePropAsIsOrAsAttribute };
+export { AnimationManager, Animator, AssetManager, Base, BaseWebGPU, BasicPanorama, Bender, Box, CameraControls, Caustics, Center, Clock, Component, ContactShadows, CubemapQuad, CustomEffect, CustomMaterial, CustomMesh, CustomPoints, CustomShaderMaterial, DEFAULT_DRACO_DECODER_PATH, DecalGeometry, DoubleFBO, DragDetecter, Environment, FBO, FBXLoader, FirstPersonCamera, Float, FullScreenQuad, GPUComputer, Gallery, GlassMaterial, Html, HyperbolicHelicoidGeometry, IMouse, ImagePanorama, InfiniteGallery, Joystick, Keyboard, LightFormer, MeshPhysicsObject, MeshReflectorMaterial, MeshReflectorMaterialImpl, MeshTransmissionMaterial, Moji, MojiGroup, NormalScroller, OrbitControls, OrthographicCamera, PackedMipMapGenerator, PanoramaGenerator, PersistenceEffect, Physics, RayMarchingQuad, RaycastSelector, RectAreaLightHelper, Reflector, RenderQuad, RenderTexture, Resizer, RoomEnvironment, SVGLoader, ScreenCamera, ScreenQuad, ShaderToyElement, Sparkles, SphubeGeometry, Stage, Stats, Text3D, TextMesh, ThinFilmFresnelMap, ThirdPersonCamera, TrailTexture, TrailTextureImpl, UniformInjector, Viewer, Voxelizer, WheelScroller, adaptMobileDOM, applyViewScissor, beautifyRender, calcObjectPosition, calcPerspectiveScreenSize, calcTransformFov, cloneUniform, cloneUniforms, computeCurl, computeViewWindowScale, convertBufferAttributeToVector, convertGeometryToShape, createPolygonShape, detectDeviceType, downloadBlob, enableRealisticRender, enableSRGBColorSpace, enableShadow, epsilon, expandColor, exportGLTF, extendMaterial, fixShapeGeometryUV, flatModel, getBaryCoord, getBound, getBoundsVertices, getCSSMatrix, getCameraCSSMatrix, getEnvmapFromHDRTexture, getEnvmapFromScene, getImageData2DArrayFromCanvas, getObjectCSSMatrix, getPointsInPath, getPositionCentroids, getUniformFromAsset, getViewport, hyperbolicHelicoidFunction, isFloat32Array, isObjectBehindCamera, isObjectVisible, isVector, iterateBuffer, loadCubemapFromImgs, loadFBX, loadFont, loadGLTF, loadHDR, loadTextureFromImg, loadTextureWithProgress, loadVideoTexture, makeBuffer, mapShader, normalizeVector, objectScale, objectZIndex, optimizeModelRender, patchShader, polySort, preloadImages, preloadSDFFont, preventDefaultAndStopBubble, printModel, range, roundedRect, sample, sampleParticlesPositionFromMesh, sampleSize, saturate, saveArrayBuffer, saveString, shuffle$1 as shuffle, sleep, smoothNormal, sphubeFunction, usePropAsIsOrAsAttribute };

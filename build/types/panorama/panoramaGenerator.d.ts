@@ -24,6 +24,9 @@ export interface InfospotConfig {
     className?: string;
     [key: string]: any;
 }
+export interface PanoramaGeneratorOptions {
+    useProgressiveLoading?: boolean;
+}
 /**
  * Generate panoramas from config.
  */
@@ -33,10 +36,16 @@ declare class PanoramaGenerator extends Component {
     viewer: Viewer | null;
     panoramas: ImagePanorama[];
     isSceneJumpEnabled: boolean;
-    constructor(base: Base, config?: PanoramaConfig | null);
+    useProgressiveLoading: boolean;
+    loadProgress: number;
+    private loadedTextures;
+    constructor(base: Base, config?: PanoramaConfig | null, options?: PanoramaGeneratorOptions);
     setConfig(config: PanoramaConfig): void;
     getInfospotElByConfig(config: InfospotConfig): HTMLElement;
     generate(): void;
+    generateWithProgressiveLoading(): Promise<void>;
+    generateWithAssetManager(): void;
+    private createViewerAndPanoramas;
     generateByConfig(config: PanoramaConfig): void;
     generatePanoramas(): ImagePanorama[] | undefined;
     generateInfospots(): void;
